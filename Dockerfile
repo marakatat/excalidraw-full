@@ -2,7 +2,9 @@
 FROM node:20-slim AS frontend-builder
 WORKDIR /app
 
-COPY excalidraw/ ./excalidraw/
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && git clone --depth 1 https://github.com/excalidraw/excalidraw.git ./excalidraw
 
 RUN corepack enable && corepack prepare pnpm@9.15.4 --activate \
     && cd excalidraw \
