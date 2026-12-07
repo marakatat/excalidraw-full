@@ -3,7 +3,6 @@ package kv
 import (
 	"encoding/json"
 	"excalidraw-complete/core"
-	"excalidraw-complete/handlers/auth"
 	"excalidraw-complete/middleware"
 	"excalidraw-complete/stores"
 	"io"
@@ -16,25 +15,24 @@ import (
 
 func HandleListCanvases(store stores.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, ok := r.Context().Value(middleware.ClaimsContextKey).(*auth.AppClaims)
+		userID, ok := middleware.GetUserID(r.Context())
 		if !ok {
 			render.Status(r, http.StatusUnauthorized)
 			render.JSON(w, r, map[string]string{"error": "User claims not found"})
 			return
 		}
 
-		canvases, err := store.List(r.Context(), claims.Subject)
+		canvases, err := store.List(r.Context(), userID)
 		if err != nil {
 			logrus.WithFields(logrus.Fields{
 				"error":  err,
-				"userID": claims.Subject,
+				"userID": userID,
 			}).Error("Failed to list canvases")
 			render.Status(r, http.StatusInternalServerError)
 			render.JSON(w, r, map[string]string{"error": "Failed to list canvases"})
 			return
 		}
 
-		// If canvases is nil (e.g., user has no canvases), return an empty slice instead of null.
 		if canvases == nil {
 			canvases = []*core.Canvas{}
 		}
@@ -45,7 +43,7 @@ func HandleListCanvases(store stores.Store) http.HandlerFunc {
 
 func HandleGetCanvas(store stores.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, ok := r.Context().Value(middleware.ClaimsContextKey).(*auth.AppClaims)
+		userID, ok := middleware.GetUserID(r.Context())
 		if !ok {
 			render.Status(r, http.StatusUnauthorized)
 			render.JSON(w, r, map[string]string{"error": "User claims not found"})
@@ -59,29 +57,26 @@ func HandleGetCanvas(store stores.Store) http.HandlerFunc {
 			return
 		}
 
-		canvas, err := store.Get(r.Context(), claims.Subject, key)
+		canvas, err := store.Get(r.Context(), userID, key)
 		if err != nil {
 			logrus.WithFields(logrus.Fields{
 				"error":  err,
-				"userID": claims.Subject,
+				"userID": userID,
 				"key":    key,
 			}).Warn("Failed to get canvas")
-			// This could be a not found error or a real server error.
-			// For simplicity, we'll return 404, but in a real app, you might want to distinguish.
 			render.Status(r, http.StatusNotFound)
 			render.JSON(w, r, map[string]string{"error": "Canvas not found"})
 			return
 		}
 
-		// The canvas data is returned as raw bytes.
 		w.Header().Set("Content-Type", "application/json")
-		w.Write(canvas.Data)
+		_, _ = w.Write(canvas.Data)
 	}
 }
 
 func HandleSaveCanvas(store stores.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, ok := r.Context().Value(middleware.ClaimsContextKey).(*auth.AppClaims)
+		userID, ok := middleware.GetUserID(r.Context())
 		if !ok {
 			render.Status(r, http.StatusUnauthorized)
 			render.JSON(w, r, map[string]string{"error": "User claims not found"})
@@ -107,30 +102,32 @@ func HandleSaveCanvas(store stores.Store) http.HandlerFunc {
 		}
 		defer r.Body.Close()
 
-		// For simplicity, we use the key as the name. A more advanced implementation
-		// might parse a name from the body or have a separate field.
 		var canvasData struct {
 			AppState struct {
 				Name string `json:"name"`
 			} `json:"appState"`
-			Thumbnail string `json:"thumbnail"`
+			Thumbnail string  `json:"thumbnail"`
+			FolderID  *string `json:"folderId,omitempty"`
 		}
-		// We make a copy of the body because json.Unmarshal will consume the reader.
-		bodyCopy := make([]byte, len(body))
-		copy(bodyCopy, body)
 
-		canvasName := key // Default to key
+		canvasName := key
 		var canvasThumbnail string
-		if err := json.Unmarshal(bodyCopy, &canvasData); err == nil {
+		var folderID *string
+		if err := json.Unmarshal(body, &canvasData); err == nil {
 			if canvasData.AppState.Name != "" {
 				canvasName = canvasData.AppState.Name
 			}
 			canvasThumbnail = canvasData.Thumbnail
+			folderID = canvasData.FolderID
+		}
+		if folderParam := r.URL.Query().Get("folderId"); folderParam != "" {
+			folderID = &folderParam
 		}
 
 		canvas := &core.Canvas{
 			ID:        key,
-			UserID:    claims.Subject,
+			UserID:    userID,
+			FolderID:  folderID,
 			Name:      canvasName,
 			Thumbnail: canvasThumbnail,
 			Data:      body,
@@ -139,7 +136,7 @@ func HandleSaveCanvas(store stores.Store) http.HandlerFunc {
 		if err := store.Save(r.Context(), canvas); err != nil {
 			logrus.WithFields(logrus.Fields{
 				"error":  err,
-				"userID": claims.Subject,
+				"userID": userID,
 				"key":    key,
 			}).Error("Failed to save canvas")
 			render.Status(r, http.StatusInternalServerError)
@@ -148,12 +145,13 @@ func HandleSaveCanvas(store stores.Store) http.HandlerFunc {
 		}
 
 		render.Status(r, http.StatusOK)
+		render.JSON(w, r, map[string]string{"id": key, "status": "ok"})
 	}
 }
 
 func HandleDeleteCanvas(store stores.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		claims, ok := r.Context().Value(middleware.ClaimsContextKey).(*auth.AppClaims)
+		userID, ok := middleware.GetUserID(r.Context())
 		if !ok {
 			render.Status(r, http.StatusUnauthorized)
 			render.JSON(w, r, map[string]string{"error": "User claims not found"})
@@ -167,10 +165,10 @@ func HandleDeleteCanvas(store stores.Store) http.HandlerFunc {
 			return
 		}
 
-		if err := store.Delete(r.Context(), claims.Subject, key); err != nil {
+		if err := store.Delete(r.Context(), userID, key); err != nil {
 			logrus.WithFields(logrus.Fields{
 				"error":  err,
-				"userID": claims.Subject,
+				"userID": userID,
 				"key":    key,
 			}).Error("Failed to delete canvas")
 			render.Status(r, http.StatusInternalServerError)
@@ -179,5 +177,112 @@ func HandleDeleteCanvas(store stores.Store) http.HandlerFunc {
 		}
 
 		render.Status(r, http.StatusOK)
+		render.JSON(w, r, map[string]string{"status": "deleted"})
+	}
+}
+
+func HandleMoveCanvasFolder(store stores.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := middleware.GetUserID(r.Context())
+		if !ok {
+			render.Status(r, http.StatusUnauthorized)
+			render.JSON(w, r, map[string]string{"error": "User claims not found"})
+			return
+		}
+
+		folderStore, ok := store.(core.FolderStore)
+		if !ok {
+			render.Status(r, http.StatusNotImplemented)
+			render.JSON(w, r, map[string]string{"error": "Folders are not supported by the active storage backend"})
+			return
+		}
+
+		key := chi.URLParam(r, "key")
+		var req struct {
+			FolderID *string `json:"folderId"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, map[string]string{"error": "Invalid JSON body"})
+			return
+		}
+
+		if req.FolderID != nil && *req.FolderID == "" {
+			req.FolderID = nil
+		}
+
+		if err := folderStore.MoveCanvasToFolder(r.Context(), userID, key, req.FolderID); err != nil {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, map[string]string{"error": err.Error()})
+			return
+		}
+
+		render.JSON(w, r, map[string]interface{}{"id": key, "folderId": req.FolderID})
+	}
+}
+
+func HandleSetCanvasShare(store stores.Store, isPublic bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		userID, ok := middleware.GetUserID(r.Context())
+		if !ok {
+			render.Status(r, http.StatusUnauthorized)
+			render.JSON(w, r, map[string]string{"error": "User claims not found"})
+			return
+		}
+
+		shareStore, ok := store.(core.ShareStore)
+		if !ok {
+			render.Status(r, http.StatusNotImplemented)
+			render.JSON(w, r, map[string]string{"error": "Drawing sharing is not supported by the active storage backend"})
+			return
+		}
+
+		key := chi.URLParam(r, "key")
+		if key == "" {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, map[string]string{"error": "Canvas key is required"})
+			return
+		}
+
+		updated, err := shareStore.SetCanvasShare(r.Context(), userID, key, isPublic)
+		if err != nil {
+			render.Status(r, http.StatusNotFound)
+			render.JSON(w, r, map[string]string{"error": "Canvas not found"})
+			return
+		}
+
+		render.JSON(w, r, map[string]interface{}{
+			"id":       updated.ID,
+			"isPublic": updated.IsPublic,
+			"shareId":  updated.ShareID,
+		})
+	}
+}
+
+func HandleGetSharedCanvas(store stores.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		shareStore, ok := store.(core.ShareStore)
+		if !ok {
+			render.Status(r, http.StatusNotImplemented)
+			render.JSON(w, r, map[string]string{"error": "Drawing sharing is not supported by the active storage backend"})
+			return
+		}
+
+		shareID := chi.URLParam(r, "shareId")
+		if shareID == "" {
+			render.Status(r, http.StatusBadRequest)
+			render.JSON(w, r, map[string]string{"error": "Share ID is required"})
+			return
+		}
+
+		canvas, err := shareStore.GetSharedCanvas(r.Context(), shareID)
+		if err != nil {
+			render.Status(r, http.StatusNotFound)
+			render.JSON(w, r, map[string]string{"error": "Shared canvas not found"})
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(canvas.Data)
 	}
 }

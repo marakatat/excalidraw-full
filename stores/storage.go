@@ -6,6 +6,7 @@ import (
 	"excalidraw-complete/stores/filesystem"
 	"excalidraw-complete/stores/memory"
 	"excalidraw-complete/stores/sqlite"
+	"excalidraw-complete/stores/supabase"
 	"os"
 
 	"github.com/sirupsen/logrus"
@@ -26,6 +27,8 @@ func GetStore() Store {
 	}
 
 	switch storageType {
+	case "supabase":
+		store = supabase.NewStore()
 	case "filesystem":
 		basePath := os.Getenv("LOCAL_STORAGE_PATH")
 		if basePath == "" {

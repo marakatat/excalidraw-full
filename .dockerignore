@@ -1,0 +1,13 @@
+.git
+.idea
+*.db
+*.exe
+.env
+excalidraw-complete
+data/
+dist/
+frontend/*
+!frontend/.keep
+**/node_modules
+excalidraw/excalidraw-app/build
+excalidraw/.git

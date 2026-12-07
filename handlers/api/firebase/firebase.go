@@ -1,8 +1,11 @@
 package firebase
 
 import (
-	"fmt"
+	"encoding/json"
+	"excalidraw-complete/core"
+	"excalidraw-complete/stores"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -49,83 +52,118 @@ type (
 	}
 )
 
-var savedItems = make(map[string]interface{})
+var (
+	savedItemsMu sync.RWMutex
+	savedItems   = make(map[string]interface{})
+)
 
-func (body *BatchGetRequest) Bind(r *http.Request) (err error) {
+func (body *BatchGetRequest) Bind(r *http.Request) error {
 	return nil
 }
-func (body *BatchCommitRequest) Bind(r *http.Request) (err error) {
+
+func (body *BatchCommitRequest) Bind(r *http.Request) error {
 	return nil
 }
-func HandleBatchCommit() http.HandlerFunc {
+
+func HandleBatchCommit(store stores.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		projectId := chi.URLParam(r, "project_id")
-		databaseId := chi.URLParam(r, "database_id")
-		_ = projectId
-		_ = databaseId
+		_ = chi.URLParam(r, "project_id")
+		_ = chi.URLParam(r, "database_id")
 
 		data := &BatchCommitRequest{}
-		// Seems like requests is text/plain but content is json ...
 		if err := render.DecodeJSON(r.Body, data); err != nil {
-			fmt.Println(err)
+			render.Status(r, http.StatusBadRequest)
+			return
+		}
+		if len(data.Writes) == 0 {
 			render.Status(r, http.StatusBadRequest)
 			return
 		}
 
-		savedItems[data.Writes[0].Update.Name] = data.Writes[0].Update.Fields
+		docName := data.Writes[0].Update.Name
+		fields := data.Writes[0].Update.Fields
 
+		if collabStore, ok := store.(core.CollabStore); ok {
+			rawFields, err := json.Marshal(fields)
+			if err != nil {
+				render.Status(r, http.StatusBadRequest)
+				return
+			}
+			if err := collabStore.SaveCollabScene(r.Context(), docName, rawFields); err != nil {
+				render.Status(r, http.StatusInternalServerError)
+				return
+			}
+		} else {
+			savedItemsMu.Lock()
+			savedItems[docName] = fields
+			savedItemsMu.Unlock()
+		}
+
+		now := time.Now().Format(time.RFC3339)
+		render.Status(r, http.StatusOK)
 		render.JSON(w, r, BatchCommitResponse{
-			CommitTime: time.Now().Format(time.RFC3339),
+			CommitTime: now,
 			WriteResults: []WriteResult{
-				WriteResult{UpdateTime: time.Now().Format(time.RFC3339)},
+				{UpdateTime: now},
 			},
 		})
-		render.Status(r, http.StatusOK)
-		return
-
 	}
 }
 
-func HandleBatchGet() http.HandlerFunc {
+func HandleBatchGet(store stores.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		_ = chi.URLParam(r, "project_id")
+		_ = chi.URLParam(r, "database_id")
 
-		projectId := chi.URLParam(r, "project_id")
-		databaseId := chi.URLParam(r, "database_id")
-		fmt.Printf("Got %v and %v\n", projectId, databaseId)
 		data := &BatchGetRequest{}
-
-		// Seems like requests is text/plain but content is json ...
 		if err := render.DecodeJSON(r.Body, data); err != nil {
-			fmt.Println(err)
 			render.Status(r, http.StatusBadRequest)
 			return
 		}
-		key := data.Documents[0]
-		fmt.Printf("Got key %v \n", key)
-
-		fields, ok := savedItems[key]
-
-		if !ok {
-			fmt.Println("missing key")
-			render.JSON(w, r, []BatchGetEmptyResponse{BatchGetEmptyResponse{
-				Missing:  key,
-				ReadTime: time.Now().Format(time.RFC3339),
-			}})
-			render.Status(r, http.StatusOK)
+		if len(data.Documents) == 0 {
+			render.Status(r, http.StatusBadRequest)
 			return
 		}
-		fmt.Println("existing key")
-		render.JSON(w, r, []BatchGetExistsResponse{BatchGetExistsResponse{
+
+		key := data.Documents[0]
+		now := time.Now().Format(time.RFC3339)
+
+		var fields interface{}
+		var found bool
+
+		if collabStore, ok := store.(core.CollabStore); ok {
+			scene, err := collabStore.GetCollabScene(r.Context(), key)
+			if err == nil && scene != nil {
+				var parsed interface{}
+				if json.Unmarshal(scene.Fields, &parsed) == nil {
+					fields = parsed
+					found = true
+				}
+			}
+		} else {
+			savedItemsMu.RLock()
+			fields, found = savedItems[key]
+			savedItemsMu.RUnlock()
+		}
+
+		if !found {
+			render.Status(r, http.StatusOK)
+			render.JSON(w, r, []BatchGetEmptyResponse{{
+				Missing:  key,
+				ReadTime: now,
+			}})
+			return
+		}
+
+		render.Status(r, http.StatusOK)
+		render.JSON(w, r, []BatchGetExistsResponse{{
 			Found: FoundInfoResponse{
 				Name:       key,
 				Fields:     fields,
-				CreateTime: time.Now().Format(time.RFC3339),
-				UpdateTime: time.Now().Format(time.RFC3339),
+				CreateTime: now,
+				UpdateTime: now,
 			},
-			ReadTime: time.Now().Format(time.RFC3339),
+			ReadTime: now,
 		}})
-		render.Status(r, http.StatusOK)
-		return
-
 	}
 }
