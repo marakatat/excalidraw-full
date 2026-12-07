@@ -4,7 +4,7 @@ WORKDIR /app
 
 COPY excalidraw/ ./excalidraw/
 
-RUN corepack enable && corepack prepare pnpm@9.15.4 --activate \
+RUN npm install -g pnpm@9.15.4 \
     && cd excalidraw \
     && pnpm install --frozen-lockfile \
     && cd excalidraw-app \
